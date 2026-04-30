@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Simulador LAN con Deshacer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .device { cursor: grab; user-select:none; }
+    .device.selected { outline: 2px solid #60a5fa; border-radius: 12px; }
+    svg { pointer-events:none; }
+  </style>
+</head>
+<body class="bg-gray-900 text-white">
+
+<div class="p-4 max-w-6xl mx-auto">
+  <h1 class="text-3xl font-bold mb-4">Simulador LAN (con deshacer)</h1>
+
+  <div class="flex gap-2 mb-4 flex-wrap">
+    <button onclick="addDevice('router')" class="bg-blue-600 px-3 py-1 rounded">📡</button>
+    <button onclick="addDevice('switch')" class="bg-blue-600 px-3 py-1 rounded">🔀</button>
+    <button onclick="addDevice('pc')" class="bg-blue-600 px-3 py-1 rounded">🖥️</button>
+    <button onclick="addDevice('phone')" class="bg-blue-600 px-3 py-1 rounded">📱</button>
+    <button onclick="addDevice('printer')" class="bg-blue-600 px-3 py-1 rounded">🖨️</button>
+  </div>
+
+  <div class="flex gap-2 mb-4">
+    <button onclick="testNetwork()" class="bg-green-600 px-4 py-2 rounded">Probar red</button>
+    <button onclick="undo()" class="bg-yellow-500 px-4 py-2 rounded">Deshacer</button>
+    <button onclick="resetApp()" class="bg-red-600 px-4 py-2 rounded">Reset</button>
+  </div>
+
+  <div id="workspace" class="relative w-full h-[500px] bg-gray-800 border rounded"></div>
+
+  <div class="mt-4 p-4 bg-gray-800 rounded text-sm">
+    <h2 class="font-bold">Ayuda IP</h2>
+    <p>Formato: 192.168.1.X (1-254)</p>
+  </div>
+
+  <div class="mt-4 p-4 bg-gray-800 rounded">
+    <h2 class="font-bold">Configuración</h2>
+    <div id="configPanel">Selecciona un dispositivo</div>
+  </div>
+
+  <div id="log" class="mt-4 bg-black p-2 h-40 overflow-auto text-sm rounded"></div>
+</div>
+
+<script>
+let devices = [];
+let connections = [];
+let selected = null;
+let history = [];
+
+function saveState() {
+  history.push(JSON.stringify({devices: devices.map(d=>({...d, el:null})), connections}));
+}
+
+function undo() {
+  if (history.length === 0) return;
+  const state = JSON.parse(history.pop());
+  resetApp();
+  state.devices.forEach(d => {
+    addDevice(d.type);
+    devices[devices.length-1].ip = d.ip;
+  });
+  connections = state.connections;
+  drawConnections();
+}
+
+function addDevice(type) {
+  saveState();
+  const workspace = document.getElementById('workspace');
+  const el = document.createElement('div');
+
+  const icons = {router:'📡',switch:'🔀',pc:'🖥️',phone:'📱',printer:'🖨️'};
+
+  el.className = "device absolute text-5xl p-2";
+  el.style.left = "80px";
+  el.style.top = "80px";
+  el.innerText = icons[type];
+
+  const device = { id: Date.now()+Math.random(), el, type, ip:'' };
+  devices.push(device);
+
+  el.onclick = (e)=>{e.stopPropagation(); handleSelection(device);};
+
+  makeDraggable(el);
+  workspace.appendChild(el);
+}
+
+function handleSelection(device) {
+  document.querySelectorAll('.device').forEach(d => d.classList.remove('selected'));
+  device.el.classList.add('selected');
+
+  if (selected && selected !== device) {
+    saveState();
+    connections.push({a:selected, b:device, status:'unknown'});
+    selected = null;
+    drawConnections();
+  } else {
+    selected = device;
+    showConfig(device);
+  }
+}
+
+function showConfig(device) {
+  document.getElementById('configPanel').innerHTML = `
+    <input value="${device.ip}" id="ipInput" class="text-black px-2 py-1 rounded">
+    <button onclick="saveIP(${device.id})" class="bg-blue-500 px-2 py-1">Guardar</button>
+  `;
+}
+
+function saveIP(id) {
+  saveState();
+  const val = document.getElementById('ipInput').value.trim();
+  const device = devices.find(d=>d.id===id);
+
+  if (!/^192\.168\.1\.(\d{1,3})$/.test(val)) {
+    logMessage("Formato IP incorrecto");
+    return;
+  }
+
+  device.ip = val;
+  logMessage("IP guardada: " + val);
+}
+
+function drawConnections() {
+  const workspace = document.getElementById('workspace');
+  document.querySelectorAll('svg').forEach(e=>e.remove());
+
+  connections.forEach(conn=>{
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.style.position="absolute";
+    svg.style.width="100%";
+    svg.style.height="100%";
+
+    const line = document.createElementNS("http://www.w3.org/2000/svg","line");
+
+    const r1=conn.a.el.getBoundingClientRect();
+    const r2=conn.b.el.getBoundingClientRect();
+    const parent=workspace.getBoundingClientRect();
+
+    line.setAttribute("x1", r1.left-parent.left+30);
+    line.setAttribute("y1", r1.top-parent.top+30);
+    line.setAttribute("x2", r2.left-parent.left+30);
+    line.setAttribute("y2", r2.top-parent.top+30);
+
+    let color='yellow';
+    if(conn.status==='ok') color='green';
+    if(conn.status==='error') color='red';
+
+    line.setAttribute("stroke", color);
+    line.setAttribute("stroke-width","4");
+
+    svg.appendChild(line);
+    workspace.appendChild(svg);
+  });
+}
+
+function testNetwork() {
+  const log = document.getElementById('log');
+  log.innerHTML = '';
+
+  let ips=new Set();
+  let errors=[];
+
+  devices.forEach(d=>{
+    if(!d.ip) errors.push("Dispositivo sin IP");
+    else if(ips.has(d.ip)) errors.push("IP duplicada: "+d.ip);
+    ips.add(d.ip);
+  });
+
+  connections.forEach(c=> c.status = errors.length ? 'error':'ok');
+  drawConnections();
+
+  if(errors.length===0) {
+    logMessage("🎉 ¡Red configurada correctamente!");
+  } else {
+    logMessage("Errores detectados:");
+    errors.forEach(e=>logMessage("- "+e));
+  }
+}
+
+function resetApp() {
+  devices=[];
+  connections=[];
+  selected=null;
+  history=[];
+  document.getElementById('workspace').innerHTML='';
+  document.getElementById('log').innerHTML='';
+  document.getElementById('configPanel').innerHTML='Selecciona un dispositivo';
+}
+
+function logMessage(msg) {
+  document.getElementById('log').innerHTML += msg+"<br>";
+}
+
+function makeDraggable(el) {
+  let offsetX, offsetY, dragging=false;
+  el.onmousedown=e=>{dragging=true; offsetX=e.offsetX; offsetY=e.offsetY;};
+  document.onmousemove=e=>{
+    if(!dragging) return;
+    el.style.left=(e.pageX-offsetX)+'px';
+    el.style.top=(e.pageY-offsetY)+'px';
+    drawConnections();
+  };
+  document.onmouseup=()=>dragging=false;
+}
+</script>
+
+</body>
+</html>
